@@ -127,12 +127,18 @@ final class SendEngine: ObservableObject {
         return (dtos, refs)
     }
 
-    /// Streaming hash (1MB chunks) so large files don't blow the extension memory cap.
+    /// Streaming hash (1MB chunks) so large files don't blow the extension memory cap. Each chunk is read
+    /// inside its own autorelease pool: `read(upToCount:)` returns autoreleased data, and without the pool
+    /// every chunk stays alive until the loop ends, so a 360MB video got the extension killed (~120MB cap).
     private func sha256(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            guard let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
+            hasher.update(data: chunk)
+            return true
+        }) {}
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
